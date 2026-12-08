@@ -45,12 +45,13 @@ weaves everything back into a single day-by-day plan with flights, a hotel, acti
 | [5. Project structure](#5--project-structure) | Which file does what |
 | [6. Quickstart](#6--quickstart) | Install and run in 4 commands |
 | [7. Sample output](#7--sample-output-a-real-generated-plan) | A complete generated travel plan |
-| [8. Why the SubAgents pattern?](#8--why-the-subagents-pattern) | The design decision, with alternatives |
-| [9. How it's implemented](#9--how-its-implemented) | Code-level walkthrough |
-| [10. Data layer](#10--data-layer-mock--real-apis) | Mock data → real travel APIs |
-| [11. Build phases](#11--build-phases) | How the project was assembled |
-| [12. Extending it](#12--extending-it) | Add your own subagent |
-| [13. Known limitations](#13--known-limitations) | Honest list of rough edges |
+| [8. HTTP API](#8--http-api-fastapi) | Every endpoint, with curl examples |
+| [9. Why the SubAgents pattern?](#9--why-the-subagents-pattern) | The design decision, with alternatives |
+| [10. How it's implemented](#10--how-its-implemented) | Code-level walkthrough |
+| [11. Data layer](#11--data-layer-mock--real-apis) | Mock data → real travel APIs |
+| [12. Build phases](#12--build-phases) | How the project was assembled |
+| [13. Extending it](#13--extending-it) | Add your own subagent |
+| [14. Known limitations](#14--known-limitations) | Honest list of rough edges |
 
 ---
 
@@ -336,7 +337,9 @@ travel_planner/
 │   ├── __init__.py
 │   └── mock_data.py        🗄️ Mock travel data + get_flights/hotels/activities/restaurants()
 │
-├── requirements.txt        📦 langchain · langgraph · langchain-openai · python-dotenv
+├── api.py                  🌐 HTTP API (FastAPI) — GET /health · POST /plan
+│
+├── requirements.txt        📦 langchain · langgraph · fastapi · uvicorn · python-dotenv
 ├── .env.example            🔑 Template for your API key
 └── README.md               📖 You are here
 ```
@@ -390,9 +393,9 @@ export OPENAI_API_KEY='sk-...'     # Windows PowerShell: $env:OPENAI_API_KEY='sk
 python main.py
 ```
 
-> ⚠️ **About `.env`:** a `.env.example` ships with the repo and `python-dotenv` is installed, but no module calls
-> `load_dotenv()` yet — so **export the key in your shell** (step 3). To use `.env` instead, add
-> `from dotenv import load_dotenv; load_dotenv()` at the top of [main.py](main.py).
+> ⚠️ **About `.env`:** the **HTTP API loads `.env` automatically** (see [section 8](#8--http-api-fastapi)), but
+> `main.py` does not — so for the REPL, **export the key in your shell** (step 3). To use `.env` with the CLI too,
+> add `from dotenv import load_dotenv; load_dotenv()` at the top of [main.py](main.py).
 
 ### Using a different model
 
@@ -437,8 +440,11 @@ Commands: 'quit' to exit, 'new' for new conversation
 | `new` | Starts a fresh `thread_id` → clears conversation memory |
 | `quit` | Exits (so does <kbd>Ctrl</kbd>+<kbd>C</kbd>) |
 
+> 🌐 **Prefer HTTP?** The same agents are exposed as a two-endpoint API — `uvicorn api:app --reload`,
+> then browse <http://127.0.0.1:8000/docs>. See [section 8](#8--http-api-fastapi).
+
 > 📍 **Mock data covers Tokyo and Paris.** Ask for anywhere else and the tools report "no flights/hotels found" —
-> see [Data layer](#10--data-layer-mock--real-apis) to add destinations or wire up real APIs.
+> see [Data layer](#11--data-layer-mock--real-apis) to add destinations or wire up real APIs.
 
 ---
 
@@ -523,7 +529,116 @@ every specialist's output. That synthesis step is the whole reason for the patte
 
 ---
 
-## 8. 🧩 Why the SubAgents pattern?
+## 8. 🌐 HTTP API (FastAPI)
+
+The REPL is one front end; [api.py](api.py) is another. It wraps the **same** supervisor and specialists in
+HTTP so you can test the project's output from a browser, a script or another service.
+
+```bash
+uvicorn api:app --reload          # or: python api.py
+```
+
+Then open **<http://127.0.0.1:8000/docs>** — FastAPI builds an interactive page where you can run both
+endpoints without writing a request by hand.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | ❤️ Is the service up, and are the agents usable? |
+| `POST` | `/plan` | 🌏 Send a travel request, get the generated plan back |
+
+### ❤️ GET /health
+
+```bash
+curl http://127.0.0.1:8000/health
+```
+
+```json
+{ "status": "ok", "model": "openai:gpt-4o-mini", "agents_ready": true, "detail": null }
+```
+
+Always returns **200**, so it works as a container or uptime probe. The body is what tells you the state:
+
+| `status` | Meaning |
+| --- | --- |
+| `ok` | The supervisor and all four specialists were built and are ready |
+| `degraded` | The agents could not be built — `detail` says why, e.g. `OPENAI_API_KEY is not set` |
+
+That's deliberate: a missing API key shouldn't take the process down, and you shouldn't have to read server
+logs to find out what's wrong.
+
+### 🌏 POST /plan
+
+Runs the whole multi-agent workflow and returns the finished plan.
+
+```bash
+curl -X POST http://127.0.0.1:8000/plan \
+  -H 'Content-Type: application/json' \
+  -d '{"message": "Plan a 5-day trip to Tokyo for me and my wife. We love food and culture. Mid-range budget, around $3000 total."}'
+```
+
+```json
+{
+  "thread_id": "858bb098-a2d1-4ad3-85a1-766a69a401ad",
+  "reply": "🌏 TRIP TO TOKYO — 5-Day Itinerary ...",
+  "tools_used": ["search_flights", "search_hotels", "search_activities", "create_itinerary"]
+}
+```
+
+| Field | What it gives you |
+| --- | --- |
+| `reply` | The supervisor's synthesized plan — the same text the REPL prints (see [section 7](#7--sample-output-a-real-generated-plan)) |
+| `tools_used` | Which specialists the supervisor chose, in order — the routing decision, made visible |
+| `thread_id` | Send it back to ask a follow-up against the same conversation |
+
+**Request body:** `message` (required, 1–4000 chars) and `thread_id` (optional).
+
+**Follow-ups** work exactly as in the REPL — pass the `thread_id` back and the supervisor still has the
+plan in context:
+
+```bash
+curl -X POST http://127.0.0.1:8000/plan \
+  -H 'Content-Type: application/json' \
+  -d '{"message": "Add a day trip to Mt. Fuji", "thread_id": "858bb098-..."}'
+```
+
+Omit `thread_id` to start fresh. The call blocks until every specialist has finished, so a full plan takes
+as long as four agent calls plus synthesis.
+
+> 📍 Ask for a city outside the mock data (anything but **Tokyo** or **Paris**) and the plan comes back
+> thin — the search tools report nothing found. See [section 11](#11--data-layer-mock--real-apis).
+
+### Status codes
+
+| Code | When |
+| --- | --- |
+| `200` | Plan generated |
+| `422` | Bad request body — empty `message`, missing field, over 4000 chars |
+| `502` | An agent ran and **failed** — usually the model provider; `detail` names the error |
+| `503` | Agents are **unavailable** — usually a missing API key; `detail` says which variable |
+
+The 502/503 split is the useful part: 503 means fix your configuration, 502 means the request reached the
+agents and something upstream broke.
+
+### Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | — | Required for the default model |
+| `TRAVEL_PLANNER_MODEL` | `openai:gpt-4o-mini` | Any string `init_chat_model` accepts |
+
+Unlike `main.py`, the API **does** load `.env` — see [.env.example](.env.example).
+
+### Design notes
+
+| Choice | Why |
+| --- | --- |
+| **Agents built once at startup** | A FastAPI `lifespan` builds the supervisor and specialists a single time; requests share them instead of paying initialization per call |
+| **`def`, not `async def`** | Agent calls block. Plain `def` makes FastAPI run them in a worker thread, so one slow plan doesn't stall the event loop |
+| **Degrade, don't crash** | A missing key leaves the app running and reportable through `/health`, rather than killing the process at boot |
+
+---
+
+## 9. 🧩 Why the SubAgents pattern?
 
 <details open>
 <summary><b>The requirements that drove the choice</b></summary>
@@ -586,7 +701,7 @@ every specialist's output. That synthesis step is the whole reason for the patte
 
 ---
 
-## 9. 🔧 How it's implemented
+## 10. 🔧 How it's implemented
 
 ### The pattern in four lines
 
@@ -657,7 +772,7 @@ SQLite or Postgres checkpointer.
 
 ---
 
-## 10. 🗄️ Data layer: mock → real APIs
+## 11. 🗄️ Data layer: mock → real APIs
 
 Today every tool reads from in-memory dictionaries in [tools/mock_data.py](tools/mock_data.py), looked up by
 lowercased city name:
@@ -687,7 +802,7 @@ def get_flights(destination: str) -> list:
 
 ---
 
-## 11. 📅 Build phases
+## 12. 📅 Build phases
 
 ```mermaid
 flowchart LR
@@ -710,7 +825,7 @@ flowchart LR
 
 ---
 
-## 12. 🧱 Extending it
+## 13. 🧱 Extending it
 
 ### Add a new subagent
 
@@ -778,12 +893,12 @@ tools=[search_flights, search_hotels, search_activities, create_itinerary, manag
 | 🌐 Real travel APIs | Replace the `get_*()` bodies in [tools/mock_data.py](tools/mock_data.py) |
 | 💾 Persistent memory | Swap `InMemorySaver` for a SQLite/Postgres checkpointer |
 | ⚡ Parallel subagent calls | Let the supervisor fan out flights + hotels + activities concurrently |
-| 🌍 Web or chat UI | Point a frontend at `create_supervisor_agent()` instead of the REPL |
+| 🌍 Web or chat UI | Point a frontend at the [HTTP API](#8--http-api-fastapi); add streaming with `agent.stream()` for live tool calls |
 | 🧪 Tests | Assert tool outputs against the mock data — no LLM needed for the tool layer |
 
 ---
 
-## 13. ⚠️ Known limitations
+## 14. ⚠️ Known limitations
 
 Worth knowing before you build on this — it's a pattern demo, not a product:
 
@@ -792,8 +907,9 @@ Worth knowing before you build on this — it's a pattern demo, not a product:
 | 🌍 **Coverage** | Mock data exists only for **Tokyo** and **Paris** |
 | 💾 **Memory** | `InMemorySaver` is process-local — conversations vanish on exit |
 | 🗺️ **Route optimization** | `optimize_route` returns Tokyo-specific hard-coded advice rather than real geo analysis |
-| 🔑 **Config** | `python-dotenv` is installed but `load_dotenv()` is never called — export keys in your shell |
+| 🔑 **Config** | The API loads `.env`; `main.py` does not — export keys in your shell for the REPL |
 | 🧵 **Concurrency** | Subagents are invoked synchronously, one after another |
+| 🌐 **API scope** | `api.py` has no auth, rate limiting or CORS configuration — fine locally, not for public deployment |
 | 🧪 **Tests** | None yet |
 
 ---
