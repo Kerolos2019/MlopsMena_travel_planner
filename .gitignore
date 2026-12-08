@@ -1,0 +1,5 @@
+.venv
+.env
+project_plan
+sammple_travel_plan
+*__pycache__
