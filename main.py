@@ -1,4 +1,13 @@
+import os
 import uuid
+
+from dotenv import load_dotenv
+
+# main.py is run directly, so load .env here the way api.py does;
+# without this the CLI starts with no OPENAI_API_KEY and the model
+# constructor fails with "Missing credentials".
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+
 from supervisor import create_supervisor_agent
 
 
